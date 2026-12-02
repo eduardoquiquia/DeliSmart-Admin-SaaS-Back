@@ -337,9 +337,14 @@ def cancel_subscription(subscription):
     Tenant.objects.filter(pk=license_.restaurante_id).update(estado=Tenant.Status.SUSPENDED)
 
 
+def _stripe_field(obj, name):
+    """Lee un campo opcional: desde stripe 15, un StripeObject ya no es un dict y no tiene `.get()`."""
+    return obj.to_dict().get(name)
+
+
 def _stripe_period_end(subscription):
     # Las versiones nuevas de la API de Stripe guardan el periodo en cada ítem de la suscripción.
-    data = subscription.to_dict() if hasattr(subscription, 'to_dict') else subscription
+    data = subscription.to_dict()
     items = (data.get('items') or {}).get('data') or []
     ends = [item.get('current_period_end') for item in items if item.get('current_period_end')]
     end = max(ends) if ends else data.get('current_period_end')
@@ -385,7 +390,7 @@ def _ensure_stripe_product(client, plan):
 
 def _record_paid_invoice(client, subscription):
     """Registra al momento el cobro de un upgrade, sin esperar el webhook."""
-    invoice_id = subscription.get('latest_invoice')
+    invoice_id = _stripe_field(subscription, 'latest_invoice')
     if not invoice_id or not isinstance(invoice_id, str):
         return
     invoice = client.v1.invoices.retrieve(invoice_id)
@@ -423,7 +428,7 @@ def change_plan(tenant, plan_id, billing_cycle):
     if upgrade:
         params['payment_behavior'] = 'pending_if_incomplete'
     updated = client.v1.subscriptions.update(subscription.id, params=params)
-    if updated.get('pending_update'):
+    if _stripe_field(updated, 'pending_update'):
         raise SubscriptionError(
             'Stripe no pudo cobrar la diferencia. Actualiza tu método de pago e inténtalo de nuevo.'
         )
@@ -478,7 +483,7 @@ def sync_subscription(subscription):
     )
     if license_ is None or license_.estado == Licencia.Status.CANCELLED:
         return
-    license_.cancelar_al_vencer = bool(subscription.get('cancel_at_period_end'))
+    license_.cancelar_al_vencer = bool(_stripe_field(subscription, 'cancel_at_period_end'))
     license_.fecha_vencimiento = _stripe_period_end(subscription) or license_.fecha_vencimiento
     license_.save()
 

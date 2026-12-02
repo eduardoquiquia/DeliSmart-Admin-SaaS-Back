@@ -13,27 +13,19 @@ from .helpers import make_license, make_tenant, superuser_client
 PERIOD_END = int(datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp())
 
 
-class StripeDict(dict):
-    """Imita un StripeObject: acceso por atributo y por clave."""
-
-    def __getattr__(self, name):
-        try:
-            return self[name]
-        except KeyError as exc:
-            raise AttributeError(name) from exc
-
-    def to_dict(self):
-        return self
+def stripe_object(values):
+    """Objeto real de la librería: sin `.get()` ni comportamiento de dict, como en producción."""
+    return stripe.StripeObject.construct_from(values, 'sk_test_123')
 
 
 def subscription(**overrides):
-    return StripeDict({
+    return stripe_object({
         'id': 'sub_1',
         'status': 'active',
         'cancel_at_period_end': False,
         'latest_invoice': None,
         'pending_update': None,
-        'items': StripeDict({'data': [StripeDict({'id': 'si_1', 'current_period_end': PERIOD_END})]}),
+        'items': {'object': 'list', 'data': [{'id': 'si_1', 'current_period_end': PERIOD_END}]},
         **overrides,
     })
 
@@ -42,7 +34,7 @@ def stripe_client():
     client = MagicMock()
     client.v1.subscriptions.retrieve.return_value = subscription()
     client.v1.subscriptions.update.return_value = subscription()
-    client.v1.products.create.return_value = StripeDict(id='prod_1')
+    client.v1.products.create.return_value = stripe_object({'id': 'prod_1'})
     return client
 
 
@@ -78,14 +70,14 @@ class OwnerSubscriptionTests(TestCase):
     def test_upgrade_charges_now_and_records_the_invoice(self):
         client = stripe_client()
         client.v1.subscriptions.update.return_value = subscription(latest_invoice='in_1')
-        client.v1.invoices.retrieve.return_value = StripeDict({
+        client.v1.invoices.retrieve.return_value = stripe_object({
             'id': 'in_1',
             'status': 'paid',
             'billing_reason': 'subscription_update',
             'amount_paid': 20000,
             'currency': 'pen',
             'subscription': 'sub_1',
-            'lines': StripeDict({'data': [StripeDict({'period': StripeDict({'end': PERIOD_END})})]}),
+            'lines': {'object': 'list', 'data': [{'period': {'end': PERIOD_END}}]},
         })
 
         response = self.post(client, 'change', {'plan_id': 'cadenas', 'billing_cycle': 'monthly'})
@@ -146,9 +138,9 @@ class OwnerSubscriptionTests(TestCase):
 
     def test_portal_returns_to_my_plan(self):
         client = stripe_client()
-        client.v1.billing_portal.configurations.list.return_value = StripeDict(data=[])
-        client.v1.billing_portal.configurations.create.return_value = StripeDict(id='bpc_1')
-        client.v1.billing_portal.sessions.create.return_value = StripeDict(url='https://billing.stripe.test/p')
+        client.v1.billing_portal.configurations.list.return_value = stripe_object({'data': []})
+        client.v1.billing_portal.configurations.create.return_value = stripe_object({'id': 'bpc_1'})
+        client.v1.billing_portal.sessions.create.return_value = stripe_object({'url': 'https://billing.stripe.test/p'})
 
         response = self.post(client, 'portal')
 
