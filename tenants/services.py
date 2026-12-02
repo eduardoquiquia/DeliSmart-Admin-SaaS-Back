@@ -1,4 +1,5 @@
 import calendar
+import json
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ import stripe
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.mail import send_mail
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
@@ -164,6 +166,11 @@ def _add_months(start, months):
     return start.replace(year=year, month=month, day=min(start.day, calendar.monthrange(year, month)[1]))
 
 
+def _json_payload(stripe_object):
+    """Stripe convierte campos como `quantity_decimal` en Decimal, que JSONField no sabe guardar."""
+    return json.loads(json.dumps(stripe_object.to_dict(), cls=DjangoJSONEncoder))
+
+
 def _soles(cents):
     return Decimal(cents) / 100
 
@@ -221,7 +228,7 @@ def provision_tenant(session):
         stripe_checkout_id=session.id,
         monto=amount,
         moneda=session.currency,
-        raw_payload=session.to_dict(),
+        raw_payload=_json_payload(session),
     )
 
     message = f'Tu restaurante ya está activo en https://{tenant.subdominio}.{settings.ROOT_DOMAIN}\n\n'
@@ -311,7 +318,7 @@ def renew_license(invoice):
             'restaurante_id': license_.restaurante_id,
             'monto': amount,
             'moneda': invoice.currency,
-            'raw_payload': invoice.to_dict(),
+            'raw_payload': _json_payload(invoice),
         },
     )
     if not created:

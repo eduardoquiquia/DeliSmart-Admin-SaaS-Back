@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 import stripe
@@ -77,7 +78,11 @@ class OwnerSubscriptionTests(TestCase):
             'amount_paid': 20000,
             'currency': 'pen',
             'subscription': 'sub_1',
-            'lines': {'object': 'list', 'data': [{'period': {'end': PERIOD_END}}]},
+            'lines': {
+                'object': 'list',
+                # Stripe entrega los decimales como Decimal: el pago debe poder guardarse igual.
+                'data': [{'period': {'end': PERIOD_END}, 'quantity_decimal': Decimal('1')}],
+            },
         })
 
         response = self.post(client, 'change', {'plan_id': 'cadenas', 'billing_cycle': 'monthly'})
