@@ -4,8 +4,8 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from .models import Tenant
-from .plans import PLANS
+from .models import Plan, Tenant
+from .plans import annual_amount, soles
 
 RESERVED_SUBDOMAINS = {
     'admin', 'api', 'app', 'blog', 'cdn', 'dashboard', 'delismart', 'ftp', 'localhost', 'mail',
@@ -22,7 +22,7 @@ def check_subdomain(value):
 
 
 class CheckoutSessionSerializer(serializers.Serializer):
-    plan_id = serializers.ChoiceField(choices=list(PLANS))
+    plan_id = serializers.SlugRelatedField(slug_field='codigo', queryset=Plan.objects.filter(activo=True))
     billing_cycle = serializers.ChoiceField(choices=Tenant.BillingCycle, default=Tenant.BillingCycle.MONTHLY)
     first_name = serializers.CharField(max_length=150)
     last_name = serializers.CharField(max_length=150)
@@ -40,6 +40,9 @@ class CheckoutSessionSerializer(serializers.Serializer):
 
     def validate_email(self, value):
         return value.lower()
+
+    def validate_plan_id(self, plan):
+        return plan.codigo
 
     def validate_password(self, value):
         try:
@@ -64,3 +67,18 @@ class TenantStatusSerializer(serializers.ModelSerializer):
     class Meta:
         model = Tenant
         fields = ('subdomain', 'restaurant_name', 'plan_id', 'status')
+
+
+class PublicPlanSerializer(serializers.ModelSerializer):
+    id = serializers.CharField(source='codigo')
+    precio_anual = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Plan
+        fields = (
+            'id', 'nombre', 'descripcion', 'precio_mensual', 'precio_anual', 'descuento_anual',
+            'caracteristicas', 'destacado',
+        )
+
+    def get_precio_anual(self, plan):
+        return str(soles(annual_amount(plan)))

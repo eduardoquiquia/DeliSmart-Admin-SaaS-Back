@@ -11,8 +11,8 @@ from django.core.mail import send_mail
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import Licencia, PagoStripe, Tenant
-from .plans import stripe_price_data
+from .models import Licencia, PagoStripe, Plan, Tenant
+from .plans import get_plan, monthly_equivalent, stripe_item_price_data, stripe_price_data
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,10 @@ class CheckoutNotPaid(Exception):
 
 class CheckoutLoginUsed(Exception):
     pass
+
+
+class SubscriptionError(Exception):
+    """La suscripción no se puede gestionar. El mensaje se muestra tal cual en el panel."""
 
 
 def get_stripe_client():
@@ -331,3 +335,185 @@ def cancel_subscription(subscription):
     license_.estado = Licencia.Status.CANCELLED
     license_.save()
     Tenant.objects.filter(pk=license_.restaurante_id).update(estado=Tenant.Status.SUSPENDED)
+
+
+def _stripe_period_end(subscription):
+    # Las versiones nuevas de la API de Stripe guardan el periodo en cada ítem de la suscripción.
+    data = subscription.to_dict() if hasattr(subscription, 'to_dict') else subscription
+    items = (data.get('items') or {}).get('data') or []
+    ends = [item.get('current_period_end') for item in items if item.get('current_period_end')]
+    end = max(ends) if ends else data.get('current_period_end')
+    return timezone.localdate(datetime.fromtimestamp(end, tz=UTC)) if end else None
+
+
+def _managed_subscription(tenant):
+    """Licencia vigente del restaurante y su suscripción en Stripe, listas para modificar."""
+    license_ = (
+        Licencia.objects.select_for_update()
+        .filter(restaurante=tenant)
+        .order_by('-fecha_inicio', '-id')
+        .first()
+    )
+    if license_ is None or not license_.stripe_subscription_id:
+        raise SubscriptionError('Este restaurante no tiene una suscripción de Stripe asociada.')
+    if license_.estado == Licencia.Status.CANCELLED:
+        raise SubscriptionError('La suscripción ya está cancelada.')
+
+    client = get_stripe_client()
+    try:
+        subscription = client.v1.subscriptions.retrieve(license_.stripe_subscription_id)
+    except stripe.InvalidRequestError as exc:
+        logger.warning('Suscripción %s no encontrada: %s', license_.stripe_subscription_id, exc)
+        raise SubscriptionError(
+            'La suscripción no existe en la cuenta de Stripe actual. Puede venir de una cuenta anterior.'
+        ) from exc
+    if subscription.status in ('canceled', 'incomplete_expired'):
+        raise SubscriptionError('La suscripción ya terminó en Stripe.')
+    return client, license_, subscription
+
+
+def _ensure_stripe_product(client, plan):
+    if not plan.stripe_product_id:
+        product = client.v1.products.create(params={
+            'name': f'DeliSmart {plan.nombre}',
+            'metadata': {'plan_id': plan.codigo},
+        })
+        plan.stripe_product_id = product.id
+        plan.save(update_fields=['stripe_product_id', 'updated_at'])
+    return plan.stripe_product_id
+
+
+def _record_paid_invoice(client, subscription):
+    """Registra al momento el cobro de un upgrade, sin esperar el webhook."""
+    invoice_id = subscription.get('latest_invoice')
+    if not invoice_id or not isinstance(invoice_id, str):
+        return
+    invoice = client.v1.invoices.retrieve(invoice_id)
+    if invoice.status == 'paid' and invoice.billing_reason != 'subscription_create':
+        renew_license(invoice)
+
+
+@transaction.atomic
+def change_plan(tenant, plan_id, billing_cycle):
+    """
+    Cambia el plan en Stripe. Un upgrade cobra la diferencia al instante y solo se aplica si el
+    cobro sale bien; un downgrade deja el saldo a favor para la próxima factura.
+    """
+    tenant = Tenant.objects.select_for_update().get(pk=tenant.pk)
+    try:
+        plan = get_plan(plan_id, active_only=True)
+    except Plan.DoesNotExist as exc:
+        raise SubscriptionError('Ese plan no está disponible.') from exc
+    if plan.codigo == tenant.plan_id and billing_cycle == tenant.billing_cycle:
+        raise SubscriptionError('Ya tienes este plan.')
+
+    client, license_, subscription = _managed_subscription(tenant)
+    current = Plan.objects.filter(codigo=tenant.plan_id).first()
+    upgrade = (
+        current is None
+        or (billing_cycle == 'annual' and tenant.billing_cycle != 'annual')
+        or monthly_equivalent(plan, billing_cycle) > monthly_equivalent(current, tenant.billing_cycle)
+    )
+    item = subscription['items'].data[0]
+    price_data = stripe_item_price_data(plan, billing_cycle, _ensure_stripe_product(client, plan))
+    params = {
+        'items': [{'id': item.id, 'price_data': price_data}],
+        'proration_behavior': 'always_invoice' if upgrade else 'create_prorations',
+    }
+    if upgrade:
+        params['payment_behavior'] = 'pending_if_incomplete'
+    updated = client.v1.subscriptions.update(subscription.id, params=params)
+    if updated.get('pending_update'):
+        raise SubscriptionError(
+            'Stripe no pudo cobrar la diferencia. Actualiza tu método de pago e inténtalo de nuevo.'
+        )
+    # Cambiar de plan anula una cancelación programada.
+    updated = client.v1.subscriptions.update(subscription.id, params={
+        'cancel_at_period_end': False,
+        'metadata': {'subdomain': tenant.subdominio, 'restaurant_name': tenant.nombre, 'plan_id': plan.codigo},
+    })
+
+    tenant.plan_id = plan.codigo
+    tenant.billing_cycle = billing_cycle
+    tenant.save(update_fields=['plan_id', 'billing_cycle', 'updated_at'])
+    license_.plan = plan.codigo
+    license_.cancelar_al_vencer = False
+    license_.fecha_vencimiento = _stripe_period_end(updated) or license_.fecha_vencimiento
+    license_.save()
+    if upgrade:
+        _record_paid_invoice(client, updated)
+        license_.refresh_from_db()
+    return license_
+
+
+@transaction.atomic
+def schedule_cancellation(tenant, *, immediately=False):
+    """Por defecto la suscripción sigue hasta el fin del periodo pagado; `immediately` corta el acceso ya."""
+    client, license_, subscription = _managed_subscription(tenant)
+    if immediately:
+        cancelled = client.v1.subscriptions.cancel(subscription.id)
+        cancel_subscription(cancelled)
+        license_.refresh_from_db()
+        return license_
+    client.v1.subscriptions.update(subscription.id, params={'cancel_at_period_end': True})
+    license_.cancelar_al_vencer = True
+    license_.save()
+    return license_
+
+
+@transaction.atomic
+def resume_subscription(tenant):
+    client, license_, subscription = _managed_subscription(tenant)
+    client.v1.subscriptions.update(subscription.id, params={'cancel_at_period_end': False})
+    license_.cancelar_al_vencer = False
+    license_.save()
+    return license_
+
+
+@transaction.atomic
+def sync_subscription(subscription):
+    """`customer.subscription.updated`: refleja en la licencia lo que se cambió desde Stripe."""
+    license_ = (
+        Licencia.objects.select_for_update().filter(stripe_subscription_id=subscription.id).first()
+    )
+    if license_ is None or license_.estado == Licencia.Status.CANCELLED:
+        return
+    license_.cancelar_al_vencer = bool(subscription.get('cancel_at_period_end'))
+    license_.fecha_vencimiento = _stripe_period_end(subscription) or license_.fecha_vencimiento
+    license_.save()
+
+
+def _portal_configuration(client):
+    """El portal necesita una configuración; en un sandbox nuevo no existe ninguna."""
+    existing = client.v1.billing_portal.configurations.list(params={'active': True, 'limit': 1})
+    if existing.data:
+        return existing.data[0].id
+    created = client.v1.billing_portal.configurations.create(params={
+        'business_profile': {'headline': 'DeliSmart: gestiona tu suscripción'},
+        'features': {
+            'invoice_history': {'enabled': True},
+            'payment_method_update': {'enabled': True},
+            'customer_update': {'enabled': True, 'allowed_updates': ['email', 'name', 'phone']},
+        },
+    })
+    return created.id
+
+
+def billing_portal_url(tenant, return_url):
+    """Customer Portal de Stripe: tarjeta, datos de facturación y facturas."""
+    if not tenant.stripe_customer_id:
+        raise SubscriptionError('Este restaurante no tiene un cliente de Stripe asociado.')
+    client = get_stripe_client()
+    try:
+        session = client.v1.billing_portal.sessions.create(params={
+            'customer': tenant.stripe_customer_id,
+            'return_url': return_url,
+            'locale': 'es',
+            'configuration': _portal_configuration(client),
+        })
+    except stripe.InvalidRequestError as exc:
+        logger.warning('No se pudo abrir el portal de %s: %s', tenant.subdominio, exc)
+        raise SubscriptionError(
+            'El cliente no existe en la cuenta de Stripe actual. Puede venir de una cuenta anterior.'
+        ) from exc
+    return session.url

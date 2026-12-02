@@ -1,6 +1,12 @@
 from django.contrib import admin
 
-from .models import Licencia, PagoStripe, Tenant
+from .models import Licencia, PagoStripe, Plan, Tenant
+
+
+@admin.register(Plan)
+class PlanAdmin(admin.ModelAdmin):
+    list_display = ('codigo', 'nombre', 'precio_mensual', 'descuento_anual', 'activo', 'orden')
+    list_filter = ('activo',)
 
 
 @admin.register(Tenant)

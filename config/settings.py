@@ -196,6 +196,11 @@ LANDING_URL = (
     or ('https://deli-smart-landing.vercel.app' if ON_RENDER else 'http://localhost:3000')
 ).rstrip('/')
 ROOT_DOMAIN = os.environ.get('ROOT_DOMAIN', 'delismart.publicvm.com')
+# El Customer Portal de Stripe vuelve aquí (a Mi Plan).
+ADMIN_PANEL_URL = (
+    os.environ.get('ADMIN_PANEL_URL')
+    or ('https://deli-smart-admin-saa-s.vercel.app' if ON_RENDER else 'http://localhost:5173')
+).rstrip('/')
 
 
 # Panel de la pollería (delismart-restaurant-front y delismart-restaurant-back)

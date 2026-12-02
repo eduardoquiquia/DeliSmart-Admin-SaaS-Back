@@ -102,6 +102,7 @@ class PlanListTests(TestCase):
     def test_returns_catalog_in_soles(self):
         plans = superuser_client().get('/api/v1/admin/plans/').data
 
-        self.assertEqual([plan['id'] for plan in plans], ['expreso', 'pro', 'cadenas'])
-        self.assertEqual(plans[1]['precio_mensual'], Decimal('199'))
-        self.assertEqual(plans[1]['precio_anual'], Decimal('1910.40'))
+        self.assertEqual([plan['codigo'] for plan in plans], ['expreso', 'pro', 'cadenas'])
+        self.assertEqual([plan['nombre'] for plan in plans], ['Básico', 'Regular', 'Pro'])
+        self.assertEqual(plans[1]['precio_mensual'], '199.00')
+        self.assertEqual(plans[1]['precio_anual'], '1910.40')

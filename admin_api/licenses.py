@@ -18,9 +18,9 @@ class LicenseSerializer(serializers.ModelSerializer):
         fields = (
             'id', 'restaurante', 'restaurante_nombre', 'restaurante_subdominio', 'plan',
             'fecha_inicio', 'fecha_vencimiento', 'dias_restantes', 'monto_pagado', 'estado',
-            'fecha_cancelacion', 'stripe_subscription_id',
+            'fecha_cancelacion', 'stripe_subscription_id', 'cancelar_al_vencer',
         )
-        read_only_fields = ('fecha_cancelacion', 'stripe_subscription_id')
+        read_only_fields = ('fecha_cancelacion', 'stripe_subscription_id', 'cancelar_al_vencer')
 
     def get_dias_restantes(self, license_):
         return (license_.fecha_vencimiento - timezone.localdate()).days

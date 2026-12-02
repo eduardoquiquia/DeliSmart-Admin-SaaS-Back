@@ -15,7 +15,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Licencia, PagoStripe, Tenant
+from .models import Licencia, PagoStripe, Plan, Tenant
 from .plans import stripe_price_data
 from .services import provision_tenant, sync_pending_checkouts
 
@@ -52,13 +52,17 @@ def stripe_client(session_id='cs_new'):
 class PlanPricingTests(TestCase):
     def test_monthly_price(self):
         price = stripe_price_data('expreso', 'monthly')
-        self.assertEqual(price['unit_amount'], 10300)
+        self.assertEqual(price['unit_amount'], 9900)
         self.assertEqual(price['recurring'], {'interval': 'month'})
 
     def test_annual_price_has_twenty_percent_discount(self):
         price = stripe_price_data('pro', 'annual')
         self.assertEqual(price['unit_amount'], 191040)
         self.assertEqual(price['recurring'], {'interval': 'year'})
+
+    def test_price_follows_the_plan_catalog(self):
+        Plan.objects.filter(codigo='expreso').update(precio_mensual='120.50')
+        self.assertEqual(stripe_price_data('expreso', 'monthly')['unit_amount'], 12050)
 
 
 class CreateCheckoutSessionTests(TestCase):

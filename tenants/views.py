@@ -14,8 +14,13 @@ from rest_framework.views import APIView
 
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import Tenant
-from .serializers import CheckoutSessionSerializer, CompleteCheckoutSerializer, TenantStatusSerializer
+from .models import Plan, Tenant
+from .serializers import (
+    CheckoutSessionSerializer,
+    CompleteCheckoutSerializer,
+    PublicPlanSerializer,
+    TenantStatusSerializer,
+)
 from .services import (
     CheckoutLoginUsed,
     CheckoutNotPaid,
@@ -26,6 +31,7 @@ from .services import (
     provision_tenant,
     renew_license,
     start_checkout,
+    sync_subscription,
 )
 
 logger = logging.getLogger(__name__)
@@ -95,6 +101,16 @@ class TenantStatusView(APIView):
         return Response(TenantStatusSerializer(tenant).data)
 
 
+class PublicPlanListView(APIView):
+    """Planes a la venta, para el landing."""
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        return Response(PublicPlanSerializer(Plan.objects.filter(activo=True), many=True).data)
+
+
 @csrf_exempt
 @require_POST
 def stripe_webhook(request):
@@ -115,6 +131,8 @@ def stripe_webhook(request):
         provision_tenant(event.data.object)
     elif event.type == 'invoice.paid':
         renew_license(event.data.object)
+    elif event.type == 'customer.subscription.updated':
+        sync_subscription(event.data.object)
     elif event.type == 'customer.subscription.deleted':
         cancel_subscription(event.data.object)
     return HttpResponse(status=200)

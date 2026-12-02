@@ -1,38 +1,58 @@
-"""Catálogo de planes. Los montos están en céntimos de sol y solo se calculan aquí."""
+"""Precios de los planes. El catálogo vive en la tabla Plan; los montos para Stripe se calculan aquí, en céntimos."""
 
-ANNUAL_DISCOUNT_PERCENT = 20
+from decimal import Decimal
 
-PLANS = {
-    'expreso': {'name': 'Expreso', 'monthly_amount': 10300},
-    'pro': {'name': 'Pro Restaurante', 'monthly_amount': 19900},
-    'cadenas': {'name': 'Cadenas', 'monthly_amount': 39900},
-}
-
-PLAN_CHOICES = [(plan_id, plan['name']) for plan_id, plan in PLANS.items()]
+from .models import Plan
 
 
-def annual_amount(plan_id):
-    return PLANS[plan_id]['monthly_amount'] * 12 * (100 - ANNUAL_DISCOUNT_PERCENT) // 100
+def get_plan(plan_id, *, active_only=False):
+    plans = Plan.objects.filter(activo=True) if active_only else Plan.objects.all()
+    return plans.get(codigo=plan_id)
 
 
-def monthly_equivalent(plan_id, billing_cycle):
-    """Lo que una suscripción aporta al MRR."""
+def monthly_amount(plan):
+    return int(plan.precio_mensual * 100)
+
+
+def annual_amount(plan):
+    return monthly_amount(plan) * 12 * (100 - plan.descuento_anual) // 100
+
+
+def cycle_amount(plan, billing_cycle):
+    return annual_amount(plan) if billing_cycle == 'annual' else monthly_amount(plan)
+
+
+def monthly_equivalent(plan, billing_cycle):
+    """Lo que una suscripción aporta al MRR, en céntimos."""
     if billing_cycle == 'annual':
-        return annual_amount(plan_id) // 12
-    return PLANS[plan_id]['monthly_amount']
+        return annual_amount(plan) // 12
+    return monthly_amount(plan)
+
+
+def soles(cents):
+    return (Decimal(cents) / 100).quantize(Decimal('0.01'))
+
+
+def _recurring(billing_cycle):
+    return {'interval': 'year' if billing_cycle == 'annual' else 'month'}
 
 
 def stripe_price_data(plan_id, billing_cycle):
-    plan = PLANS[plan_id]
-    if billing_cycle == 'annual':
-        unit_amount = annual_amount(plan_id)
-        interval = 'year'
-    else:
-        unit_amount = plan['monthly_amount']
-        interval = 'month'
+    """Precio en línea para un checkout nuevo."""
+    plan = get_plan(plan_id)
     return {
         'currency': 'pen',
-        'unit_amount': unit_amount,
-        'recurring': {'interval': interval},
-        'product_data': {'name': f"DeliSmart {plan['name']}"},
+        'unit_amount': cycle_amount(plan, billing_cycle),
+        'recurring': _recurring(billing_cycle),
+        'product_data': {'name': f'DeliSmart {plan.nombre}'},
+    }
+
+
+def stripe_item_price_data(plan, billing_cycle, product_id):
+    """Precio en línea para cambiar el ítem de una suscripción existente: Stripe exige un producto ya creado."""
+    return {
+        'currency': 'pen',
+        'unit_amount': cycle_amount(plan, billing_cycle),
+        'recurring': _recurring(billing_cycle),
+        'product': product_id,
     }
