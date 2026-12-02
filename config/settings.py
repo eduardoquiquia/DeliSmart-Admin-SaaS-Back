@@ -201,7 +201,7 @@ ROOT_DOMAIN = os.environ.get('ROOT_DOMAIN', 'delismart.publicvm.com')
 # Panel de la pollería (delismart-restaurant-front y delismart-restaurant-back)
 
 RESTAURANT_FRONT_URL = os.environ.get(
-    'RESTAURANT_FRONT_URL', 'https://deli-smart-restaurant-front.vercel.app'
+    'RESTAURANT_FRONT_URL', 'https://deli-smart-restaurant-front-three.vercel.app'
 ).rstrip('/')
 # Compartido con restaurant-back: autoriza /api/internal/ y firma el acceso directo desde Mi Plan.
 INTERNAL_API_TOKEN = os.environ.get('INTERNAL_API_TOKEN', '')
