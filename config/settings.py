@@ -67,6 +67,8 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # Sirve /static/ (CSS del admin de Django) también con DJANGO_DEBUG=false en Render.
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -147,6 +149,8 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+# Sin collectstatic en el build: WhiteNoise lee los estáticos directamente de las apps.
+WHITENOISE_USE_FINDERS = True
 
 
 # Email
@@ -185,7 +189,12 @@ SIMPLE_JWT = {
 
 STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
 STRIPE_WEBHOOK_SECRET = os.environ.get('STRIPE_WEBHOOK_SECRET', '')
-LANDING_URL = os.environ.get('LANDING_URL', 'http://localhost:3000').rstrip('/')
+ON_RENDER = bool(os.environ.get('RENDER'))
+# Stripe vuelve aquí tras el pago: en Render no puede quedar en localhost.
+LANDING_URL = (
+    os.environ.get('LANDING_URL')
+    or ('https://deli-smart-landing.vercel.app' if ON_RENDER else 'http://localhost:3000')
+).rstrip('/')
 ROOT_DOMAIN = os.environ.get('ROOT_DOMAIN', 'delismart.publicvm.com')
 
 
